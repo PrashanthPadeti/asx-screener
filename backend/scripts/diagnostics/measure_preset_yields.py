@@ -87,7 +87,7 @@ def main() -> int:
                     help="only presets whose min_plan is not free")
     args = ap.parse_args()
 
-    import psycopg2
+    from sqlalchemy import create_engine, text
     from app.api.v1.routes.screener import build_screener_sql
     from app.schemas.screener import ScreenerRequest
 
@@ -104,9 +104,20 @@ def main() -> int:
 
     from compute.engine.screen_sql import resolve_run_scope
 
-    conn = psycopg2.connect(_dsn())
+    # SQLAlchemy, not psycopg2 directly. `build_screener_sql` emits named
+    # colon placeholders (`:sp0`) because the route executes it through
+    # `text()`; a psycopg2 cursor raises a syntax error on those. Converting
+    # the paramstyle here would be a third implementation of the product's
+    # semantics -- the thing this instrument exists to avoid -- so it
+    # executes the query the same way the route does.
+    engine = create_engine(_dsn())
+    conn = engine.connect()
     try:
-        cur = conn.cursor()
+        # resolve_run_scope takes a DBAPI cursor. Taken from THIS connection
+        # so the scope and the counts are read in one transaction: a scope
+        # resolved on a separate connection could name a run that a
+        # concurrent canonical run has moved past.
+        cur = conn.connection.cursor()
 
         # The builder refuses to compile a governed read without a validated
         # run scope, and it is right to: outside a known contract an absent
@@ -127,8 +138,7 @@ def main() -> int:
                                   sort_by=p.get("sort_by") or "market_cap",
                                   sort_dir=p.get("sort_dir") or "desc")
             count_sql, _data_sql, params = build_screener_sql(req, scope=scope)
-            cur.execute(count_sql, params)
-            n = cur.fetchone()[0]
+            n = conn.execute(text(count_sql), params).scalar()
             plan = p.get("min_plan") or "free"
             nf = len(p.get("filters", []))
             flag = "   <-- EMPTY" if n == 0 else ""

@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { getMarketSectors, SectorStat } from '@/lib/api'
-import { SECTORS, SECTOR_COLORS } from '@/lib/utils'
+import { SECTORS, SECTOR_COLORS, formatMarketCap } from '@/lib/utils'
 import { BarChart3, AlertCircle, Loader2 } from 'lucide-react'
 
 interface BrowseSectorsProps {
@@ -95,10 +95,17 @@ export default function BrowseSectors({ onSectorSelect, selectedSector }: Browse
                   )}
                 </div>
 
-                {/* Optional: Show market cap if available */}
-                {stats?.total_market_cap_bn !== undefined && stats.total_market_cap_bn !== null && stats.total_market_cap_bn > 0 && (
+                {/* Market cap, if available.
+
+                    This read `total_market_cap_bn` and appended "B", taking
+                    the field at its name. The field holds THOUSANDS, so the
+                    Materials sector -- A$1.08 trillion -- was rendered here
+                    as "AUD $1080768680B". The AUD field and the shared
+                    formatter remove both the unit guess and the hand-written
+                    suffix. */}
+                {stats?.total_market_cap_aud != null && stats.total_market_cap_aud > 0 && (
                   <p className="text-xs text-gray-500 mt-1">
-                    AUD ${stats.total_market_cap_bn.toFixed(0)}B
+                    AUD {formatMarketCap(stats.total_market_cap_aud)}
                   </p>
                 )}
               </button>

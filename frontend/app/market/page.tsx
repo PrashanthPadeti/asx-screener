@@ -16,6 +16,7 @@ import {
   ExDivStock, MoverStock, SignalStock, AnomalyFlag,
 } from '@/lib/api'
 import { ANOMALY_TYPES } from '@/lib/constants'
+import { formatMarketCap } from '@/lib/utils'
 import { useAuth } from '@/lib/auth'
 
 // ── Anomaly tooltips ──────────────────────────────────────────────────────────
@@ -56,13 +57,12 @@ function fmtPctRaw(v: number | null, decimals = 1): string {
   return (v >= 0 ? '+' : '') + v.toFixed(decimals) + '%'
 }
 
-function fmtCap(v: number | null): string {
-  if (v == null) return '—'
-  if (v >= 1_000_000_000) return '$' + (v / 1_000_000_000).toFixed(1) + 'T'
-  if (v >= 1_000_000)     return '$' + (v / 1_000_000).toFixed(0) + 'B'
-  if (v >= 1_000)         return '$' + (v / 1_000).toFixed(0) + 'M'
-  return '$' + v.toFixed(0) + 'K'
-}
+// fmtCap is gone. It divided by 1e9 to reach trillions, which was correct
+// only because `total_market_cap_bn` held THOUSANDS -- a compensation for a
+// mislabelled field, encoded in a local formatter. Three other surfaces
+// compensated differently and two of them got it wrong by 1e6. The field now
+// states its unit (total_market_cap_aud) and every surface uses the one
+// shared formatter in lib/utils, which documents that it takes whole AUD.
 
 function fmtVol(v: number | null): string {
   if (v == null) return '—'
@@ -164,7 +164,7 @@ function IndexCard({ label, snap }: { label: string; snap: MarketDashboard['asx2
         </div>
         <div>
           <p className="text-xs text-slate-400">Market Cap</p>
-          <p className="font-semibold text-slate-800">{fmtCap(snap.total_market_cap_bn)}</p>
+          <p className="font-semibold text-slate-800">{formatMarketCap(snap.total_market_cap_aud)}</p>
         </div>
       </div>
     </div>

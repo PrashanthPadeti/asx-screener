@@ -59,6 +59,30 @@ if not DATABASE_URL:
 TOP_N = 10
 EXDIV_DAYS = 14
 
+#: Minimum market capitalisation for a stock to appear in a mover panel,
+#: in WHOLE AUD -- the unit `screener.universe.market_cap` is actually stored
+#: in (CBA = 278,727,622,656, measured 30 Nov 2026).
+#:
+#: This was `market_cap > 20`. The intent was twenty million; the effect was
+#: twenty DOLLARS, so every mover panel had no market-cap floor at all. The
+#: screener route gets away with bare numbers like `market_cap >= 500` because
+#: its field registry declares `"scale": 1_000_000` and multiplies the user's
+#: input before comparing. This module queries `screener.universe` directly,
+#: with no registry and no scale, so a bare 20 is twenty.
+#:
+#: Confirmed by effect on 9 Nov 2026: six of eleven panels contained a
+#: constituent below A$20M, the smallest at A$2.7M -- impossible if the
+#: comparison were against twenty million.
+#:
+#: Written with its unit in the name and as a single underscored literal so
+#: the next reader does not have to count zeros.
+MOVER_MIN_MARKET_CAP_AUD = 20_000_000
+
+#: Minimum share price, in AUD. Unlike the market cap above, this one was
+#: always right: `price` is stored in dollars (CBA = 169.29), so 0.05 is five
+#: cents, which is what was intended.
+MOVER_MIN_PRICE_AUD = 0.05
+
 # The stage contract lives in snapshot_stages, which imports nothing
 # third-party, so its properties can be asserted on any machine rather
 # than only where SQLAlchemy is installed.
@@ -107,6 +131,13 @@ async def run(snapshot_date: date, dry_run: bool = False) -> None:
                     COUNT(*) FILTER (WHERE return_1w = 0)          AS unchanged,
                     COUNT(*) FILTER (WHERE return_1w IS NULL)      AS no_return,
                     AVG(return_1w)                                 AS avg_return_1w,
+                    -- Whole AUD, and the name says so. `market_cap` is raw
+                    -- AUD, so no division is needed or wanted.
+                    SUM(market_cap)                                AS total_market_cap_aud,
+                    -- DEPRECATED. Holds THOUSANDS, which is what the `_bn`
+                    -- name has always meant in practice. Kept for one release
+                    -- so anything still reading the old field is unaffected;
+                    -- the expression is unchanged on purpose.
                     SUM(market_cap) / 1000.0                       AS total_market_cap_bn
                 FROM screener.universe
                 WHERE {flag_col} = TRUE
@@ -146,17 +177,18 @@ async def run(snapshot_date: date, dry_run: bool = False) -> None:
                 await session.execute(text("""
                     INSERT INTO market.index_snapshots
                         (snapshot_date, index_code, stock_count, gainers, losers, unchanged,
-                         avg_return_1w, total_market_cap_bn)
+                         avg_return_1w, total_market_cap_aud, total_market_cap_bn)
                     VALUES
-                        (:d, :ic, :sc, :g, :l, :u, :r1w, :mcap)
+                        (:d, :ic, :sc, :g, :l, :u, :r1w, :mcap_aud, :mcap)
                     ON CONFLICT (snapshot_date, index_code) DO UPDATE SET
-                        stock_count         = EXCLUDED.stock_count,
-                        gainers             = EXCLUDED.gainers,
-                        losers              = EXCLUDED.losers,
-                        unchanged           = EXCLUDED.unchanged,
-                        avg_return_1w       = EXCLUDED.avg_return_1w,
-                        total_market_cap_bn = EXCLUDED.total_market_cap_bn,
-                        created_at          = NOW()
+                        stock_count          = EXCLUDED.stock_count,
+                        gainers              = EXCLUDED.gainers,
+                        losers               = EXCLUDED.losers,
+                        unchanged            = EXCLUDED.unchanged,
+                        avg_return_1w        = EXCLUDED.avg_return_1w,
+                        total_market_cap_aud = EXCLUDED.total_market_cap_aud,
+                        total_market_cap_bn  = EXCLUDED.total_market_cap_bn,
+                        created_at           = NOW()
                 """), {
                     "d":    snapshot_date,
                     "ic":   index_code,
@@ -165,7 +197,8 @@ async def run(snapshot_date: date, dry_run: bool = False) -> None:
                     "l":    row["losers"],
                     "u":    row["unchanged"],
                     "r1w":  row["avg_return_1w"],
-                    "mcap": row["total_market_cap_bn"],
+                    "mcap_aud": row["total_market_cap_aud"],
+                    "mcap":     row["total_market_cap_bn"],
                 })
 
         # Committed HERE, not at the end of the run.
@@ -192,12 +225,14 @@ async def run(snapshot_date: date, dry_run: bool = False) -> None:
                 COUNT(*) FILTER (WHERE return_1w > 0)                     AS gainers,
                 COUNT(*) FILTER (WHERE return_1w < 0)                     AS losers,
                 AVG(return_1w) FILTER (WHERE return_1w IS NOT NULL)        AS avg_return_1w,
+                SUM(market_cap)                                            AS total_market_cap_aud,
+                -- DEPRECATED, thousands. See the index query above.
                 SUM(market_cap) / 1000.0                                   AS total_market_cap_bn
             FROM screener.universe
             WHERE status = 'active'
               AND sector IS NOT NULL
             GROUP BY sector
-            ORDER BY total_market_cap_bn DESC NULLS LAST
+            ORDER BY total_market_cap_aud DESC NULLS LAST
         """))).mappings().all()
 
         log.info("Sectors: %d", len(sector_rows))
@@ -208,15 +243,16 @@ async def run(snapshot_date: date, dry_run: bool = False) -> None:
                 await session.execute(text("""
                     INSERT INTO market.sector_snapshots
                         (snapshot_date, sector, stock_count, gainers, losers,
-                         avg_return_1w, total_market_cap_bn)
-                    VALUES (:d, :s, :sc, :g, :l, :r1w, :mcap)
+                         avg_return_1w, total_market_cap_aud, total_market_cap_bn)
+                    VALUES (:d, :s, :sc, :g, :l, :r1w, :mcap_aud, :mcap)
                     ON CONFLICT (snapshot_date, sector) DO UPDATE SET
-                        stock_count         = EXCLUDED.stock_count,
-                        gainers             = EXCLUDED.gainers,
-                        losers              = EXCLUDED.losers,
-                        avg_return_1w       = EXCLUDED.avg_return_1w,
-                        total_market_cap_bn = EXCLUDED.total_market_cap_bn,
-                        created_at          = NOW()
+                        stock_count          = EXCLUDED.stock_count,
+                        gainers              = EXCLUDED.gainers,
+                        losers               = EXCLUDED.losers,
+                        avg_return_1w        = EXCLUDED.avg_return_1w,
+                        total_market_cap_aud = EXCLUDED.total_market_cap_aud,
+                        total_market_cap_bn  = EXCLUDED.total_market_cap_bn,
+                        created_at           = NOW()
                 """), {
                     "d":    snapshot_date,
                     "s":    r["sector"],
@@ -224,7 +260,8 @@ async def run(snapshot_date: date, dry_run: bool = False) -> None:
                     "g":    r["gainers"],
                     "l":    r["losers"],
                     "r1w":  r["avg_return_1w"],
-                    "mcap": r["total_market_cap_bn"],
+                    "mcap_aud": r["total_market_cap_aud"],
+                    "mcap":     r["total_market_cap_bn"],
                 })
 
         if not dry_run:
@@ -233,10 +270,13 @@ async def run(snapshot_date: date, dry_run: bool = False) -> None:
 
         # ── 3. Mover snapshots ────────────────────────────────────────────────
         # Per-period base: select the relevant return column aliased as period_return
-        liquid_filter = """
+        # Interpolated from the named constants rather than written inline, so
+        # the unit travels with the number. See MOVER_MIN_MARKET_CAP_AUD: the
+        # bare `20` here meant twenty dollars.
+        liquid_filter = f"""
             status = 'active'
-            AND price > 0.05
-            AND market_cap > 20
+            AND price > {MOVER_MIN_PRICE_AUD}
+            AND market_cap > {MOVER_MIN_MARKET_CAP_AUD}
         """
 
         # Period H/L column names in market.period_metrics

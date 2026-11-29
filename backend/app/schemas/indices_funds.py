@@ -86,6 +86,13 @@ class IndexDetailResponse(BaseModel):
     primary_etf: Optional[IndexPrimaryETF] = None
     price: Optional[IndexPrice] = None
     constituents: list[IndexConstituentRow] = []
+    #: Total market capitalisation in whole AUD. The unit is in the
+    #: name because the old one's was not, and four consumers each
+    #: guessed differently -- two of them wrong by 1e6.
+    total_market_cap_aud: Optional[float] = None
+    #: DEPRECATED and misnamed: holds THOUSANDS of AUD, not billions.
+    #: Populated for one release so existing readers keep working.
+    #: New code reads total_market_cap_aud.
     total_market_cap_bn: Optional[float] = None
     constituent_count: int = 0
     sector_breakdown: list[IndexSectorBreakdown] = []

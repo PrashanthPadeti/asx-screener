@@ -701,7 +701,11 @@ export interface MarketSummary {
   stocks_with_dividends: number
   avg_dividend_yield: number | null   // decimal ratio
   median_pe: number | null
-  total_market_cap_bn: number | null  // AUD billions
+  /** Total market capitalisation in whole AUD. Pass to formatMarketCap. */
+  total_market_cap_aud: number | null
+  /** @deprecated Misnamed: holds THOUSANDS of AUD, not billions.
+   *  Read total_market_cap_aud. */
+  total_market_cap_bn: number | null
   universe_built_at: string | null
 }
 
@@ -731,7 +735,11 @@ export interface SectorStat {
   avg_pe: number | null
   avg_dividend_yield: number | null   // decimal ratio
   avg_return_1y: number | null        // decimal ratio
-  total_market_cap_bn: number | null  // AUD billions
+  /** Total market capitalisation in whole AUD. Pass to formatMarketCap. */
+  total_market_cap_aud: number | null
+  /** @deprecated Misnamed: holds THOUSANDS of AUD, not billions.
+   *  Read total_market_cap_aud. */
+  total_market_cap_bn: number | null
 }
 
 export interface SectorsResponse {
@@ -756,6 +764,10 @@ export interface IndexSnapshot {
   losers: number
   unchanged: number
   avg_return_1w: number | null
+  /** Total market capitalisation in whole AUD. Pass to formatMarketCap. */
+  total_market_cap_aud: number | null
+  /** @deprecated Misnamed: holds THOUSANDS of AUD, not billions.
+   *  Read total_market_cap_aud. */
   total_market_cap_bn: number | null
 }
 
@@ -783,6 +795,10 @@ export interface SectorHeatmapItem {
   sector: string
   stock_count: number
   avg_return_1w: number | null
+  /** Total market capitalisation in whole AUD. Pass to formatMarketCap. */
+  total_market_cap_aud: number | null
+  /** @deprecated Misnamed: holds THOUSANDS of AUD, not billions.
+   *  Read total_market_cap_aud. */
   total_market_cap_bn: number | null
 }
 
@@ -1491,6 +1507,10 @@ export interface IndexDetail {
   primary_etf: IndexPrimaryETF | null
   price: IndexPrice | null
   constituents: IndexConstituent[]
+  /** Total market capitalisation in whole AUD. Pass to formatMarketCap. */
+  total_market_cap_aud: number | null
+  /** @deprecated Misnamed: holds THOUSANDS of AUD, not billions.
+   *  Read total_market_cap_aud. */
   total_market_cap_bn: number | null
   constituent_count: number
   sector_breakdown: IndexSectorBreakdown[]

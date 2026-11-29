@@ -579,6 +579,10 @@ async def get_index_detail(index_code: str, db: AsyncSession = Depends(get_db)):
         primary_etf=etf_obj,
         price=price_obj,
         constituents=constituents,
+        # `total_mcap` is a sum of raw-AUD constituent caps, so the AUD field
+        # is the sum itself. The `_bn` field divided by 1,000 and called the
+        # result billions, which made it thousands.
+        total_market_cap_aud=round(total_mcap, 2) if total_mcap else None,
         total_market_cap_bn=round(total_mcap / 1000, 1) if total_mcap else None,
         constituent_count=len(constituents),
         sector_breakdown=sector_breakdown,

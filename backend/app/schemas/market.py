@@ -13,7 +13,14 @@ class MarketSummary(BaseModel):
     stocks_with_dividends: int
     avg_dividend_yield: Optional[float] = None   # decimal ratio (0.04 = 4%)
     median_pe: Optional[float] = None
-    total_market_cap_bn: Optional[float] = None  # AUD billions
+    #: Total market capitalisation in whole AUD. The unit is in the
+    #: name because the old one's was not, and four consumers each
+    #: guessed differently -- two of them wrong by 1e6.
+    total_market_cap_aud: Optional[float] = None
+    #: DEPRECATED and misnamed: holds THOUSANDS of AUD, not billions.
+    #: Populated for one release so existing readers keep working.
+    #: New code reads total_market_cap_aud.
+    total_market_cap_bn: Optional[float] = None
     universe_built_at: Optional[datetime] = None
 
 
@@ -43,7 +50,14 @@ class SectorStat(BaseModel):
     avg_pe: Optional[float] = None
     avg_dividend_yield: Optional[float] = None   # decimal ratio
     avg_return_1y: Optional[float] = None        # decimal ratio
-    total_market_cap_bn: Optional[float] = None  # AUD billions
+    #: Total market capitalisation in whole AUD. The unit is in the
+    #: name because the old one's was not, and four consumers each
+    #: guessed differently -- two of them wrong by 1e6.
+    total_market_cap_aud: Optional[float] = None
+    #: DEPRECATED and misnamed: holds THOUSANDS of AUD, not billions.
+    #: Populated for one release so existing readers keep working.
+    #: New code reads total_market_cap_aud.
+    total_market_cap_bn: Optional[float] = None
 
 
 class SectorsResponse(BaseModel):
@@ -58,6 +72,13 @@ class IndexSnapshot(BaseModel):
     losers: int
     unchanged: int
     avg_return_1w: Optional[float] = None
+    #: Total market capitalisation in whole AUD. The unit is in the
+    #: name because the old one's was not, and four consumers each
+    #: guessed differently -- two of them wrong by 1e6.
+    total_market_cap_aud: Optional[float] = None
+    #: DEPRECATED and misnamed: holds THOUSANDS of AUD, not billions.
+    #: Populated for one release so existing readers keep working.
+    #: New code reads total_market_cap_aud.
     total_market_cap_bn: Optional[float] = None
 
 
@@ -85,6 +106,13 @@ class SectorHeatmapItem(BaseModel):
     sector: str
     stock_count: int
     avg_return_1w: Optional[float] = None
+    #: Total market capitalisation in whole AUD. The unit is in the
+    #: name because the old one's was not, and four consumers each
+    #: guessed differently -- two of them wrong by 1e6.
+    total_market_cap_aud: Optional[float] = None
+    #: DEPRECATED and misnamed: holds THOUSANDS of AUD, not billions.
+    #: Populated for one release so existing readers keep working.
+    #: New code reads total_market_cap_aud.
     total_market_cap_bn: Optional[float] = None
 
 

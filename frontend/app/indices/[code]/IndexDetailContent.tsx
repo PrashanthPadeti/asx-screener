@@ -15,7 +15,7 @@ import {
   IndexDetail, IndexConstituent, IndexSectorBreakdown,
   getIndexHistory, getIndexDetail,
 } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { cn, formatMarketCap } from '@/lib/utils'
 import { insertGaps, describeGaps } from '@/lib/chartGaps'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -62,27 +62,22 @@ function retColor(v: number | null) {
   return v > 0 ? 'text-emerald-400' : v < 0 ? 'text-red-400' : 'text-slate-400'
 }
 
-/**
- * Format index total market cap.
- * total_market_cap_bn is stored in millions of AUD despite the "_bn" suffix.
- * Divide by 1,000,000 → billions, auto-scale to T when ≥ 1 000 B.
- */
-function fmtIndexTotalCap(v: number | null): string {
-  if (v == null) return '—'
-  const billions = v / 1_000_000
-  if (billions >= 1_000) return `$${(billions / 1_000).toFixed(2)}T`
-  if (billions >= 1)     return `$${billions.toLocaleString('en-AU', { maximumFractionDigits: 0 })}B`
-  return `$${(billions * 1_000).toFixed(0)}M`
-}
-
-/** Format a constituent market cap stored in millions of AUD. */
-function fmtMktCapM(v: number | null): string {
-  if (v == null) return '—'
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}T`
-  if (v >= 1_000)     return `$${(v / 1_000).toFixed(1)}B`
-  if (v >= 1)         return `$${v.toFixed(0)}M`
-  return '—'
-}
+// Two local market-cap formatters stood here, and between them they held
+// three wrong statements about units:
+//
+//   fmtIndexTotalCap said total_market_cap_bn was "stored in millions of AUD
+//   despite the _bn suffix". It is THOUSANDS. The comment also contradicted
+//   the code directly beneath it, since millions to billions is a divide by
+//   1,000, not 1,000,000 -- the arithmetic was right for a stated reason that
+//   was wrong, which is the most fragile state to leave code in: the next
+//   person to trust the comment over the formula breaks it.
+//
+//   fmtMktCapM said a constituent market cap was "stored in millions". It is
+//   raw AUD, so CBA's A$279 billion rendered as "$278727.62T".
+//
+// Both are replaced by formatMarketCap from lib/utils, which takes whole AUD.
+// There is now one formatter and one unit, so there is nothing left to state
+// incorrectly.
 
 function exportDetailCSV(constituents: IndexConstituent[], code: string) {
   const headers = ['#', 'Code', 'Company', 'Sector', 'Mkt Cap', 'Weight %', '1D %', '1Y %', 'Div Yield %']
@@ -579,7 +574,7 @@ function ConstituentsTable({ constituents, code }: { constituents: IndexConstitu
                   )}
                 </td>
                 <td className="px-3 py-2 text-right text-xs text-slate-300">
-                  {fmtMktCapM(c.market_cap)}
+                  {formatMarketCap(c.market_cap)}
                 </td>
                 <td className="px-3 py-2 text-right">
                   <div className="flex items-center gap-2 justify-end">
@@ -834,7 +829,7 @@ export default function IndexDetailContent({
         {/* Stats row */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <StatCard label="Constituents"    value={String(data.constituent_count)} />
-          <StatCard label="Total Market Cap" value={fmtIndexTotalCap(data.total_market_cap_bn)} />
+          <StatCard label="Total Market Cap" value={formatMarketCap(data.total_market_cap_aud)} />
           {p?.high_52w && <StatCard label="52W High" value={fmtNum(p.high_52w, 2)} />}
           {p?.low_52w  && <StatCard label="52W Low"  value={fmtNum(p.low_52w,  2)} />}
         </div>

@@ -100,6 +100,8 @@ async def market_summary(db: AsyncSession = Depends(get_db)):
                                           AND dividend_yield < 0.30)                   AS avg_dividend_yield,
             PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY pe_ratio)
                 FILTER (WHERE pe_ratio > 0 AND pe_ratio < 100)                         AS median_pe,
+            SUM(market_cap)                                                            AS total_market_cap_aud,
+            -- DEPRECATED: thousands, not billions. Kept for one release.
             SUM(market_cap) / 1000.0                                                   AS total_market_cap_bn,
             MAX(universe_built_at)                                                     AS universe_built_at
         FROM screener.universe
@@ -112,6 +114,7 @@ async def market_summary(db: AsyncSession = Depends(get_db)):
         stocks_with_dividends=int(row["stocks_with_dividends"] or 0),
         avg_dividend_yield=float(row["avg_dividend_yield"]) if row["avg_dividend_yield"] is not None else None,
         median_pe=float(row["median_pe"]) if row["median_pe"] is not None else None,
+        total_market_cap_aud=float(row["total_market_cap_aud"]) if row["total_market_cap_aud"] is not None else None,
         total_market_cap_bn=float(row["total_market_cap_bn"]) if row["total_market_cap_bn"] is not None else None,
         universe_built_at=row["universe_built_at"],
     )
@@ -602,12 +605,17 @@ async def market_sectors(db: AsyncSession = Depends(get_db)):
             AVG(pe_ratio) FILTER (WHERE pe_ratio > 0 AND pe_ratio < 100)         AS avg_pe,
             AVG(dividend_yield) FILTER (WHERE dividend_yield > 0)                AS avg_dividend_yield,
             AVG(return_1y) FILTER (WHERE return_1y IS NOT NULL)                  AS avg_return_1y,
+            SUM(market_cap)                                                      AS total_market_cap_aud,
+            -- DEPRECATED: thousands, not billions. This is the field the
+            -- homepage sector cards and the screener's Browse-by-Sector panel
+            -- were reading AS billions, rendering Materials -- A$1.08
+            -- trillion -- as "$1080768.7T" and "AUD $1080768680B".
             SUM(market_cap) / 1000.0                                             AS total_market_cap_bn
         FROM screener.universe
         WHERE status = 'active'
           AND sector IS NOT NULL
         GROUP BY sector
-        ORDER BY total_market_cap_bn DESC NULLS LAST
+        ORDER BY total_market_cap_aud DESC NULLS LAST
     """)
     rows = (await db.execute(sql)).mappings().all()
     return SectorsResponse(
@@ -618,6 +626,7 @@ async def market_sectors(db: AsyncSession = Depends(get_db)):
                 avg_pe=float(r["avg_pe"]) if r["avg_pe"] is not None else None,
                 avg_dividend_yield=float(r["avg_dividend_yield"]) if r["avg_dividend_yield"] is not None else None,
                 avg_return_1y=float(r["avg_return_1y"]) if r["avg_return_1y"] is not None else None,
+                total_market_cap_aud=float(r["total_market_cap_aud"]) if r["total_market_cap_aud"] is not None else None,
                 total_market_cap_bn=float(r["total_market_cap_bn"]) if r["total_market_cap_bn"] is not None else None,
             )
             for r in rows
@@ -649,7 +658,7 @@ async def market_dashboard(db: AsyncSession = Depends(get_db)):
     # Index snapshots
     idx_rows = (await db.execute(text("""
         SELECT index_code, stock_count, gainers, losers, unchanged,
-               avg_return_1w, total_market_cap_bn
+               avg_return_1w, total_market_cap_aud, total_market_cap_bn
         FROM market.index_snapshots
         WHERE snapshot_date = :d
     """), {"d": snap_date})).mappings().all()
@@ -663,15 +672,17 @@ async def market_dashboard(db: AsyncSession = Depends(get_db)):
             losers=int(r.get("losers") or 0),
             unchanged=int(r.get("unchanged") or 0),
             avg_return_1w=float(r["avg_return_1w"]) if r.get("avg_return_1w") is not None else None,
+            total_market_cap_aud=float(r["total_market_cap_aud"]) if r.get("total_market_cap_aud") is not None else None,
             total_market_cap_bn=float(r["total_market_cap_bn"]) if r.get("total_market_cap_bn") is not None else None,
         )
 
     # Sector heatmap
     sector_rows = (await db.execute(text("""
-        SELECT sector, stock_count, gainers, losers, avg_return_1w, total_market_cap_bn
+        SELECT sector, stock_count, gainers, losers, avg_return_1w,
+               total_market_cap_aud, total_market_cap_bn
         FROM market.sector_snapshots
         WHERE snapshot_date = :d
-        ORDER BY total_market_cap_bn DESC NULLS LAST
+        ORDER BY total_market_cap_aud DESC NULLS LAST
     """), {"d": snap_date})).mappings().all()
 
     # Mover snapshots
@@ -732,6 +743,7 @@ async def market_dashboard(db: AsyncSession = Depends(get_db)):
                 sector=r["sector"],
                 stock_count=int(r["stock_count"]),
                 avg_return_1w=float(r["avg_return_1w"]) if r["avg_return_1w"] is not None else None,
+                total_market_cap_aud=float(r["total_market_cap_aud"]) if r["total_market_cap_aud"] is not None else None,
                 total_market_cap_bn=float(r["total_market_cap_bn"]) if r["total_market_cap_bn"] is not None else None,
             )
             for r in sector_rows

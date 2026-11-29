@@ -2,8 +2,8 @@ import Link from 'next/link'
 import { BarChart2, Search, TrendingUp, Star, Zap, Shield, ArrowUpRight, ArrowDownRight, Database, Calculator, Building2, Brain } from 'lucide-react'
 import { getMarketMovers, getMarketSectors } from '@/lib/api'
 import type { Metadata } from 'next'
-import type { MarketSummary, MoversResponse, SectorsResponse } from '@/lib/api'
-import { cn, SECTOR_COLORS } from '@/lib/utils'
+import type { MarketSummary, MoversResponse, SectorsResponse, SectorStat } from '@/lib/api'
+import { cn, SECTOR_COLORS, formatMarketCap } from '@/lib/utils'
 import { SCREENER_FIELDS_CLAIM, UNIVERSE_CLAIM } from '@/lib/claims'
 import { MetricValue } from '@/components/MetricValue'
 import type { GovernedColumns, MetricStates } from '@/lib/metric-states'
@@ -27,7 +27,8 @@ async function fetchMarketSummary(): Promise<MarketSummary> {
     return res.json()
   } catch {
     return { total_stocks: 0, asx200_stocks: 0, stocks_with_dividends: 0,
-             avg_dividend_yield: null, median_pe: null, total_market_cap_bn: null, universe_built_at: null }
+             avg_dividend_yield: null, median_pe: null, total_market_cap_aud: null,
+             total_market_cap_bn: null, universe_built_at: null }
   }
 }
 
@@ -143,11 +144,11 @@ function fmtPrice(v: number | null) {
   return `$${v.toFixed(2)}`
 }
 
-function fmtBn(v: number | null) {
-  if (v == null) return '—'
-  if (v >= 1000) return `$${(v / 1000).toFixed(1)}T`
-  return `$${v.toFixed(0)}B`
-}
+// fmtBn is gone, and it was WRONG, not merely redundant. It read
+// `total_market_cap_bn` as billions, which is what the name says, but the
+// field holds thousands: the Materials sector -- A$1.08 trillion -- rendered
+// on this page as "$1080768.7T". Use the shared formatter, which takes whole
+// AUD and says so.
 
 // ── Sub-components ─────────────────────────────────────────────
 
@@ -194,7 +195,11 @@ function MoverRow({ stock, isGainer }: { stock: { asx_code: string; company_name
   )
 }
 
-function SectorCard({ s }: { s: { sector: string; stock_count: number; avg_pe: number | null; avg_dividend_yield: number | null; avg_return_1y: number | null; total_market_cap_bn: number | null } }) {
+// Typed from the API's own SectorStat rather than restated inline. The
+// hand-written shape was how this card came to read a field the API returns
+// in thousands as though it were billions: a local copy of a remote type
+// cannot be corrected when the remote one is.
+function SectorCard({ s }: { s: SectorStat }) {
   const color = SECTOR_COLORS[s.sector] || SECTOR_COLORS['Other']
   const ret = s.avg_return_1y
   return (
@@ -229,7 +234,7 @@ function SectorCard({ s }: { s: { sector: string; stock_count: number; avg_pe: n
         </div>
       </div>
       <div className="mt-2.5 pt-2 border-t border-gray-50 text-right">
-        <span className="text-xs text-gray-400">{fmtBn(s.total_market_cap_bn)} mkt cap</span>
+        <span className="text-xs text-gray-400">{formatMarketCap(s.total_market_cap_aud)} mkt cap</span>
       </div>
     </Link>
   )

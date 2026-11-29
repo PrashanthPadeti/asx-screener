@@ -1854,6 +1854,24 @@ the safer of the two.
 
 | 26 | `piotroski_f_score` IS NOT COMPUTED, ANYWHERE. Measured 26 Nov 2026 across every table that declares the column: `market.yearly_metrics` **0 of 33,864 rows**, `screener.fundamentals` **0 of 2,585**, `screener.universe` **0 of 2,128 active companies**. Not sparse — zero. The metric is registered as a screener filter, a sort column, a CSV column, a company-page tile and a documented glossary/Learn entry, and `assert_presets_satisfiable.py` has reported the consequence since 30 Oct 2026: nine Pro/Premium presets filtered on it and therefore returned "0 stocks matched" to paying customers. The filters were **removed on 27 Nov 2026** (see below), which stops the symptom and does not touch the cause: nothing establishes WHY the producer writes no score, nor whether it ever did. Note this contradicts the v11.2.74 record, which reports Piotroski coverage rising 745 → 1,102 after the reported-zero fix — so either that gain never reached these tables or it has since regressed, and which of those is true is not established | `market.yearly_metrics`, `screener.fundamentals`, `screener.universe` | **OPEN — cause unexamined.** The nine paid presets no longer filter on it; the free `piotroski_strong` deliberately still does and is honestly empty, declared in `ACCEPTED_EMPTY` with a stale-exemption check that fails the moment the column gains values. Next step is to read `yearly_compute`'s Piotroski path and establish whether the score is computed-and-dropped or never computed — the same question, and the same two outcomes, as finding 11 |
 
+**Finding 26 — the removal, verified against live production data.** Measured with `scripts/diagnostics/measure_preset_yields.py`, which hands each preset's filter list to `build_screener_sql` (the function the route itself calls) and runs only its COUNT query, so the number is the product's own. Baseline `9c5bd08` vs candidate `a84d57c`, same connection, run scope `FACTOR_MODEL_V4` runs 61-68, population 2,129 active companies:
+
+| preset | tier | before | after |
+|---|---|---|---|
+| `franking_optimiser` | premium | 0 | 99 |
+| `franked_income_shield` | premium | 0 | 91 |
+| `quality_undervalued` | pro | 0 | 69 |
+| `altman_safety_screen` | premium | 0 | 52 |
+| `mining_value` | premium | 0 | 33 |
+| `small_cap_hidden_gems` | premium | 0 | 33 |
+| `ai_top5` | premium | 0 | 27 |
+| `quality_elite_compounder` | premium | 0 | 7 |
+| `multi_factor_qm` | premium | 0 | 6 |
+
+All nine return rows; 417 results restored across them. Eleven paid presets returned nothing at the baseline and two still do — those two are finding 27, and they are a different defect.
+
+| 27 | TWO PAID PRESETS RETURN NOTHING AND NO CHECK CAN SEE IT. `dividend_growth_machine` (pro) and `asx_dividend_aristocrats` (premium) matched **0 companies at both the baseline and the candidate** — they never filtered on Piotroski, so the 27 Nov removal neither caused nor fixed them. `assert_presets_satisfiable.py` passes them, correctly by its own definition: it flags a preset only when a criterion sits on a column that is empty for the whole population, and every column these two use is populated — `dividend_consecutive_yrs` 1,566 of 2,129, `payout_ratio` 561, `franking_pct` 452, `dividend_cagr_3y` 365, `dividend_cagr_5y` 327. They are empty because the **conjunction** of five or six thresholds matches nobody (aristocrats wants 7+ consecutive years AND 5y dividend CAGR >= 5 AND franking >= 50 AND payout <= 75 AND D/E <= 1 AND cap >= 500M). That may be an honest statement about the ASX, but the customer cannot tell it apart from a broken screen, and nothing measures it: "satisfiable" is not "returns a row", which is why `measure_preset_yields.py` now exists | `app/api/v1/routes/screener.py` | **OPEN — found by the instrument, not by a gate.** Needs a decision per preset: relax a threshold, or keep it and have the empty page say which criterion is the binding one. The measurement to make that decision is one filter-at-a-time yield per preset |
+
 ## 18. `price_at` can anchor a fiscal year to a price years older than it
 
 Found 14 Nov 2026 while measuring Price/FCF, because the review asked

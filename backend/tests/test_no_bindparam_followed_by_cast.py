@@ -76,6 +76,52 @@ BAD = re.compile(r'(?<![:\w%]):[a-zA-Z_][a-zA-Z0-9_]*::[a-zA-Z]')
 #: An asyncpg positional placeholder in compiled output.
 PLACEHOLDER = re.compile(r'\$\d+')
 
+
+def _executable_sql(sql: str) -> str:
+    """The statement with `--` comments removed, as Postgres sees it.
+
+    THE SECOND FALSE POSITIVE IN THIS FILE, and the same root cause as the
+    first (finding 22): a matcher that cannot tell the thing it looks for
+    from something that merely looks like it.
+
+    On 30 November 2026 a SQL comment was added to the sector aggregate in
+    `app/api/v1/routes/market.py` recording what the deprecated
+    `total_market_cap_bn` field had been rendering:
+
+        -- were reading AS billions, rendering Materials -- A$1.08
+        -- trillion -- as "$1080768.7T" and "AUD $1080768680B".
+
+    `PLACEHOLDER` is `\\$\\d+`, so `A$1.08`, `$1080768.7T` and
+    `$1080768680B` counted as three asyncpg placeholders. The query has no
+    bind parameters at all, so the check reported "registers 0 bind(s) but
+    renders 3 placeholder(s)" and blocked the release gate over prose.
+
+    Stripping comments is not a relaxation: a `$1` inside a comment cannot be
+    an unsubstituted parameter, because the comment never reaches the
+    planner. It is applied BEFORE `text()` as well as after, so both sides of
+    the comparison see the same statement -- counting registered binds over
+    the full text while counting rendered placeholders over the stripped text
+    would make a `:name` written inside a comment fail for the opposite
+    reason.
+
+    A `--` inside a single-quoted literal is left alone, which is what
+    Postgres does.
+    """
+    out = []
+    for line in sql.splitlines():
+        idx, in_str = None, False
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if ch == "'":
+                in_str = not in_str
+            elif not in_str and ch == "-" and line[i + 1:i + 2] == "-":
+                idx = i
+                break
+            i += 1
+        out.append(line if idx is None else line[:idx])
+    return "\n".join(out)
+
 SEARCH_ROOTS = ("app", "compute", "scripts")
 
 
@@ -122,7 +168,9 @@ def test_every_registered_bind_is_actually_rendered():
     offenders, checked = [], 0
     for path, lineno, sql in _text_literals():
         from sqlalchemy import text as _text
-        stmt = _text(sql)
+        # Comments stripped before text(), so registered and rendered are
+        # counted over the same statement. See _executable_sql.
+        stmt = _text(_executable_sql(sql))
         registered = set(stmt._bindparams)
         try:
             compiled = str(stmt.compile(dialect=dialect))
@@ -145,6 +193,70 @@ def test_every_registered_bind_is_actually_rendered():
     assert checked >= 20, (
         f"only {checked} text() statements compiled; the AST extraction is "
         f"not reading the population it claims to cover")
+
+
+def test_a_dollar_figure_in_a_comment_is_not_a_placeholder():
+    """The exact false positive, as a regression test.
+
+    This blocked a release gate: three dollar amounts written in a SQL
+    comment were counted as asyncpg placeholders against a statement with no
+    bind parameters.
+    """
+    from sqlalchemy import text as _text
+    from sqlalchemy.dialects import postgresql
+
+    sql = """
+        SELECT SUM(market_cap) AS total_market_cap_aud,
+               -- rendering Materials -- A$1.08 trillion -- as
+               -- "$1080768.7T" and "AUD $1080768680B".
+               SUM(market_cap) / 1000.0 AS total_market_cap_bn
+        FROM screener.universe
+    """
+    stmt = _text(_executable_sql(sql))
+    compiled = str(stmt.compile(dialect=postgresql.asyncpg.dialect()))
+    assert len(set(PLACEHOLDER.findall(compiled))) == len(set(stmt._bindparams)) == 0, (
+        "a dollar figure inside a SQL comment is still counted as a bind "
+        "placeholder, so prose in a comment can block the gate")
+
+
+def test_stripping_comments_does_not_hide_a_real_unsubstituted_bind():
+    """The other outcome, which is the one that matters.
+
+    A fix that made the check pass by looking at less would be worse than
+    the false positive. `:meta::jsonb` registers `met` and renders nothing;
+    it must still be caught after comment stripping, and it must be caught
+    when it sits on a line that ALSO carries a comment.
+    """
+    from sqlalchemy import text as _text
+    from sqlalchemy.dialects import postgresql
+
+    dialect = postgresql.asyncpg.dialect()
+    for sql in (
+        "UPDATE t SET meta = :meta::jsonb WHERE id = :id",
+        "UPDATE t SET meta = :meta::jsonb  -- $1 is not a real placeholder\n"
+        "WHERE id = :id",
+    ):
+        stmt = _text(_executable_sql(sql))
+        compiled = str(stmt.compile(dialect=dialect))
+        rendered = set(PLACEHOLDER.findall(compiled))
+        registered = set(stmt._bindparams)
+        assert len(rendered) != len(registered), (
+            f"comment stripping blinded the detector to the defect it "
+            f"exists for: {sql!r} registered {sorted(registered)} and "
+            f"rendered {sorted(rendered)}")
+
+
+def test_a_double_dash_inside_a_string_literal_is_not_a_comment():
+    """Postgres does not treat it as one, so neither may the stripper.
+
+    Getting this wrong would truncate a statement mid-literal and the
+    comparison would then be run against SQL that does not exist.
+    """
+    sql = "SELECT 'a--b' AS s, :x AS v"
+    assert "'a--b'" in _executable_sql(sql), (
+        "the stripper cut inside a single-quoted literal")
+    assert ":x" in _executable_sql(sql), (
+        "the stripper removed executable SQL after a literal containing --")
 
 
 def test_the_property_catches_the_statement_that_broke_production():

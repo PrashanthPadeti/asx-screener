@@ -220,12 +220,29 @@ def test_the_backfill_is_idempotent():
             f"re-running migrate.sh multiplies the rows again:\n{stmt}")
 
 
-def test_the_backfill_converts_thousands_to_dollars():
-    """x 1000, not / 1000 and not 1e6. The direction is the whole point."""
+def test_every_backfill_converts_thousands_to_dollars():
+    """x 1000, not / 1000 and not 1e6. The direction is the whole point.
+
+    Asserted on EVERY update statement, not on the file. There are two
+    backfills -- one per snapshot table -- and a version of this test that
+    searched the whole migration for one correct multiplication passed a
+    mutation that inverted the first of them, because the second still
+    matched. The same shape as asserting an identifier appears somewhere in
+    an INSERT rather than in its column list.
+    """
     sql = _migration()
-    assert re.search(r"total_market_cap_bn\s*\*\s*1000\b", sql), (
-        "the backfill does not multiply the thousands basis by 1,000; a "
-        "wrong factor here silently rewrites every historical row")
+    updates = re.findall(r"UPDATE[^;]+;", sql, re.S | re.I)
+    assert len(updates) >= 2, (
+        f"{len(updates)} backfill statement(s) found; both index_snapshots "
+        f"and sector_snapshots need one, and a test over fewer would not "
+        f"cover the table it missed")
+    for stmt in updates:
+        assert re.search(r"total_market_cap_bn\s*\*\s*1000\b", stmt), (
+            "a backfill does not multiply the thousands basis by 1,000; a "
+            f"wrong factor silently rewrites every historical row:\n{stmt}")
+        assert not re.search(r"total_market_cap_bn\s*/\s*1000\b", stmt), (
+            f"a backfill DIVIDES, which converts in the wrong "
+            f"direction:\n{stmt}")
 
 
 def test_both_snapshot_tables_get_the_column():

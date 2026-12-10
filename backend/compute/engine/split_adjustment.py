@@ -189,7 +189,57 @@ def reconcile_splits(df: pd.DataFrame, splits) -> tuple:
     """
     adjustable, unreconciled, skipped = [], [], []
 
-    for split_date, ratio in splits:
+    # SEQUENTIALLY, against the series as the accepted splits leave it.
+    #
+    # Every split used to be measured against the same raw `df`, and that is
+    # how AMC came to be restated by 25 instead of 5. Amcor's 1-for-5
+    # consolidation is recorded TWICE, because EODHD gave a different date in
+    # two snapshots and `market.splits` is keyed on (asx_code, split_date):
+    #
+    #     2026-01-12  ratio 0.2   from AMC.AU_2026-08-30.json.gz
+    #     2026-01-14  ratio 0.2   from AMC.AU_2026-04-28.json.gz
+    #
+    # There is ONE price step, on 14 Jan: 12.82 -> 64.86. `_boundary_prices`
+    # reaches SPLIT_WINDOW_DAYS either side, so both records straddle that
+    # same step, both observed ~5.06 against an expected 5.0, both residuals
+    # ~1.012 -- comfortably inside RECONCILE_BAND -- and both were applied.
+    # The served 1-year return became -78.3% against an actual +8.5%, and
+    # 3y/5y/10y with it.
+    #
+    # The SKIP branch below already describes this family ("the record is a
+    # duplicate"), but it could only fire when the series showed NO step at
+    # all, i.e. when the provider had already adjusted upstream. It covered
+    # "two records, no step" and not "two records, ONE step", where two
+    # explanations claim the same evidence.
+    #
+    # Reconciling in order against the restated series closes that: the first
+    # record explains the step and is accepted; the second, measured after it,
+    # sees a continuous series and takes the existing duplicate branch. No new
+    # outcome and no new threshold -- the same three verdicts, reached on the
+    # evidence that is actually left to explain.
+    #
+    # Sorted by date rather than trusting the caller's order, because "the
+    # splits already accepted" is only meaningful chronologically.
+    accepted: list = []
+
+    def _restated() -> pd.DataFrame:
+        """`df` with close restated by the splits accepted so far."""
+        if not accepted:
+            return df
+        work = df.copy()
+        work["close"] = (pd.to_numeric(work["close"], errors="coerce")
+                         * cumulative_adjustment(work["date"], accepted))
+        return work
+
+    def _key(split):
+        try:
+            return (0, pd.Timestamp(split[0]))
+        except (ValueError, TypeError):
+            # An unparseable date cannot be ordered. It is kept, and sorts
+            # last, so it is still judged rather than silently dropped.
+            return (1, pd.Timestamp.max)
+
+    for split_date, ratio in sorted(((s[0], s[1]) for s in splits), key=_key):
         if not ratio or ratio <= 0:
             skipped.append((split_date, ratio, None))
             continue
@@ -199,12 +249,13 @@ def reconcile_splits(df: pd.DataFrame, splits) -> tuple:
             skipped.append((split_date, ratio, None))
             continue
 
-        before, after = _boundary_prices(df, split_date)
+        before, after = _boundary_prices(_restated(), split_date)
         if before is None:
             # No price either side -- the event is outside the series, so it
             # cannot corrupt a window inside it. Adjusting is harmless and
             # keeps older history consistent.
             adjustable.append((split_date, ratio, None))
+            accepted.append((split_date, ratio))
             continue
 
         observed = after / before
@@ -212,6 +263,10 @@ def reconcile_splits(df: pd.DataFrame, splits) -> tuple:
 
         if 1.0 / RECONCILE_BAND <= residual <= RECONCILE_BAND:
             adjustable.append((split_date, ratio, residual))
+            # Carried into the next split's evidence. Without this the loop
+            # is sequential in name only and a duplicate record is measured
+            # against a step the previous record has already explained.
+            accepted.append((split_date, ratio))
         elif 1.0 / RECONCILE_BAND <= observed <= RECONCILE_BAND:
             # No step -- but that only means the split was already applied
             # if the series was TRADING. A price that has not moved at all

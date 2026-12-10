@@ -324,3 +324,105 @@ if __name__ == "__main__":
             print(f"  ERROR {name}  - {type(e).__name__}: {e}")
     print(f"\n{len(tests) - len(failures)}/{len(tests)} passed")
     sys.exit(1 if failures else 0)
+
+
+# ── Two records, one step: the AMC case ─────────────────────────────────────
+
+def test_one_event_recorded_twice_is_applied_once():
+    """AMC, 11 Dec 2026. The defect, as the production data produced it.
+
+    Amcor's 1-for-5 consolidation reached `market.splits` TWICE, because
+    EODHD gave a different date in two snapshots and the table is keyed on
+    (asx_code, split_date):
+
+        2026-01-12  ratio 0.2   from AMC.AU_2026-08-30.json.gz
+        2026-01-14  ratio 0.2   from AMC.AU_2026-04-28.json.gz
+
+    There is one price step. Measured against the raw series both records
+    straddle it (SPLIT_WINDOW_DAYS reaches either side), both reconcile, and
+    both are applied: 0.2 x 0.2 = 0.04, a x25 restatement. The served 1-year
+    return was -78.3% against an actual +8.5%.
+    """
+    df = _trading_series(12.24, 64.86, split_day=300)
+    first = _split_on(df, 298)
+    second = _split_on(df, 300)
+
+    adjustable, unreconciled, skipped = reconcile_splits(
+        df, [(first, 0.2), (second, 0.2)])
+
+    assert len(adjustable) == 1, (
+        f"{len(adjustable)} of the two records were applied. One event "
+        f"recorded twice must be adjusted once, or the series is restated "
+        f"by the square of the ratio: {adjustable}")
+    assert len(skipped) == 1, (
+        f"the duplicate was not skipped: adjustable={adjustable} "
+        f"unreconciled={unreconciled} skipped={skipped}")
+    assert not unreconciled, (
+        "a duplicate record is not an unexplained discontinuity; withholding "
+        "the windows would turn a correctable series into unknowns")
+
+
+def test_the_duplicate_leaves_the_cumulative_factor_at_the_true_ratio():
+    """The property that actually matters, asserted on the output.
+
+    The test above counts verdicts; this one checks the number a return is
+    computed from. x5 is right, x25 is the defect, and nothing between them
+    is acceptable.
+    """
+    df = _trading_series(12.24, 64.86, split_day=300)
+    splits = [(_split_on(df, 298), 0.2), (_split_on(df, 300), 0.2)]
+    adjustable, _unrec, _skip = reconcile_splits(df, splits)
+
+    out = apply_split_adjustment(df, [(d, r) for d, r, _ in adjustable])
+    factor = float(out["adj_factor"].iloc[0])
+    assert abs(factor - 5.0) < 0.01, (
+        f"pre-split rows are restated by x{factor:.2f}; the consolidation "
+        f"was 1-for-5 so it must be x5. x25 is the double-application that "
+        f"produced -78.3% for AMC.")
+
+
+def test_two_genuinely_separate_consolidations_both_apply():
+    """The other outcome, so the fix cannot be 'ignore the second record'.
+
+    A company really can consolidate twice. These are far apart and each has
+    its own step, so each must be applied and the factors must compound.
+    """
+    n = 900
+    dates = [START + timedelta(days=i) for i in range(n)]
+    close = np.where(np.arange(n) < 300, 1.0,
+                     np.where(np.arange(n) < 600, 5.0, 25.0))
+    wobble = 1.0 + 0.1 * np.sin(np.arange(n) / 9.0)
+    df = pd.DataFrame({
+        "date": pd.to_datetime(dates),
+        "open": close * wobble, "high": close * wobble,
+        "low": close * wobble, "close": close * wobble,
+        "adj_close": close * wobble, "volume": np.full(n, 1000.0),
+    })
+    splits = [(_split_on(df, 300), 0.2), (_split_on(df, 600), 0.2)]
+    adjustable, unreconciled, skipped = reconcile_splits(df, splits)
+
+    assert len(adjustable) == 2, (
+        f"two real consolidations were not both applied "
+        f"(adjustable={adjustable}, skipped={skipped}); sequential "
+        f"reconciliation must not swallow a genuine second event")
+    out = apply_split_adjustment(df, [(d, r) for d, r, _ in adjustable])
+    factor = float(out["adj_factor"].iloc[0])
+    assert abs(factor - 25.0) < 0.1, (
+        f"the oldest rows are restated by x{factor:.2f}; two 1-for-5 "
+        f"consolidations compound to x25")
+
+
+def test_reconciliation_does_not_depend_on_the_caller_s_ordering():
+    """'The splits already accepted' is only meaningful in date order.
+
+    fetch_splits happens to ORDER BY split_date today. A reconciliation whose
+    correctness rests on that is one query edit away from breaking, silently.
+    """
+    df = _trading_series(12.24, 64.86, split_day=300)
+    pair = [(_split_on(df, 298), 0.2), (_split_on(df, 300), 0.2)]
+
+    forward = reconcile_splits(df, pair)
+    reversed_ = reconcile_splits(df, list(reversed(pair)))
+    assert len(forward[0]) == len(reversed_[0]) == 1, (
+        f"the verdict changed with input order: forward={forward[0]} "
+        f"reversed={reversed_[0]}")

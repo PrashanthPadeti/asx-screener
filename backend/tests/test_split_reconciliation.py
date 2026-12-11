@@ -393,10 +393,15 @@ def test_two_genuinely_separate_consolidations_both_apply():
 
 
 def test_reconciliation_does_not_depend_on_the_caller_s_ordering():
-    """'The splits already accepted' is only meaningful in date order.
+    """The verdict must not depend on the order the caller supplies.
 
-    fetch_splits happens to ORDER BY split_date today. A reconciliation whose
-    correctness rests on that is one query edit away from breaking, silently.
+    Stated honestly: this passes with the sort removed, because both orders
+    converge -- whichever duplicate is judged second sees a continuous series.
+    So it does not today prove the sort is load-bearing, and the mutation
+    that deletes the sort survives.
+
+    It is kept as a property test rather than a mutation-killing one: if a
+    later change makes the outcome order-sensitive, this is what notices.
     """
     df = _trading_series(12.24, 64.86, split_day=300)
     pair = [(_split_on(df, 298), 0.2), (_split_on(df, 300), 0.2)]

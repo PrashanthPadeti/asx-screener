@@ -218,8 +218,18 @@ def reconcile_splits(df: pd.DataFrame, splits) -> tuple:
     # outcome and no new threshold -- the same three verdicts, reached on the
     # evidence that is actually left to explain.
     #
-    # Sorted by date rather than trusting the caller's order, because "the
-    # splits already accepted" is only meaningful chronologically.
+    # Sorted by date rather than trusting the caller's order, so that "the
+    # splits already accepted" has a defined meaning.
+    #
+    # Honest about its population: removing this sort does NOT currently
+    # change any verdict, and the mutation that removes it survives the
+    # suite. Both orders converge, because a duplicate is skipped whether it
+    # is judged before or after its twin -- the one judged second sees a
+    # continuous series either way. It is kept because the loop's correctness
+    # argument is stated chronologically and reasoning about it in an
+    # arbitrary order is harder, not because a case is known to need it. If
+    # no such case has appeared at the next review, reconsider it rather than
+    # keep it on the strength of sounding right.
     accepted: list = []
 
     def _restated() -> pd.DataFrame:

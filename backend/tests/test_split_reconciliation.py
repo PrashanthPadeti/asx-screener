@@ -308,26 +308,6 @@ def test_constants_are_what_the_population_showed():
     assert IMMATERIAL_FACTOR == 0.10
 
 
-if __name__ == "__main__":
-    tests = [(n, f) for n, f in sorted(globals().items())
-             if n.startswith("test_") and callable(f)]
-    failures = []
-    for name, fn in tests:
-        try:
-            fn()
-            print(f"  PASS  {name}")
-        except AssertionError as e:
-            failures.append(name)
-            print(f"  FAIL  {name}  - {e}")
-        except Exception as e:                                # noqa: BLE001
-            failures.append(name)
-            print(f"  ERROR {name}  - {type(e).__name__}: {e}")
-    print(f"\n{len(tests) - len(failures)}/{len(tests)} passed")
-    sys.exit(1 if failures else 0)
-
-
-# ── Two records, one step: the AMC case ─────────────────────────────────────
-
 def test_one_event_recorded_twice_is_applied_once():
     """AMC, 11 Dec 2026. The defect, as the production data produced it.
 
@@ -426,3 +406,24 @@ def test_reconciliation_does_not_depend_on_the_caller_s_ordering():
     assert len(forward[0]) == len(reversed_[0]) == 1, (
         f"the verdict changed with input order: forward={forward[0]} "
         f"reversed={reversed_[0]}")
+
+
+if __name__ == "__main__":
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith("test_") and callable(f)]
+    failures = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {name}")
+        except AssertionError as e:
+            failures.append(name)
+            print(f"  FAIL  {name}  - {e}")
+        except Exception as e:                                # noqa: BLE001
+            failures.append(name)
+            print(f"  ERROR {name}  - {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - len(failures)}/{len(tests)} passed")
+    sys.exit(1 if failures else 0)
+
+
+# ── Two records, one step: the AMC case ─────────────────────────────────────

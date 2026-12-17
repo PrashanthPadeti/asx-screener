@@ -149,6 +149,68 @@ def _is_flat(df: pd.DataFrame, split_date,
                 < FLAT_TOLERANCE)
 
 
+def _step_date(df: pd.DataFrame, split_date, factor,
+               window: int = SPLIT_WINDOW_DAYS):
+    """The date the price actually stepped, within the recorded window.
+
+    WHY AN ADJUSTMENT NEEDS THIS AND A RECONCILIATION DOES NOT
+
+    `_boundary_prices` deliberately reaches either side of the recorded date,
+    because ex-dates, announcement dates and the date the provider restates
+    the series do not always coincide. That tolerance is right for deciding
+    whether a record EXPLAINS a step.
+
+    It is not enough for APPLYING one. `cumulative_adjustment` multiplies
+    rows strictly before the date it is given, so that date has to be the
+    first post-event bar. A record carrying a date two days early leaves the
+    bars in between stated in pre-event terms, and a step survives in the
+    restated series -- which `raw_price_discontinuities` then reads,
+    correctly, as a corporate action nothing explains, and the windows are
+    withheld.
+
+    AMC is exactly that. Its surviving record is dated 2026-01-12 and the
+    price stepped on 2026-01-14, so restating at 01-12 produced
+    61.2, 12.82, 12.82, 64.86 across four bars -- two artificial steps where
+    there had been one real one. v11.2.91 removed the double adjustment and
+    the series was still refused, for this reason instead.
+
+    So the recorded date decides WHETHER to adjust, and the observed step
+    decides WHERE. Only a step that itself reconciles with the ratio is
+    eligible, by the same RECONCILE_BAND used above: snapping to the largest
+    nearby move regardless of size would be deriving the event's date from
+    noise, a smaller version of deriving its factor from a price move.
+
+    Returns the recorded date unchanged when no nearby step reconciles.
+    """
+    if "date" not in df.columns or "close" not in df.columns or df.empty:
+        return split_date
+
+    dates = pd.to_datetime(df["date"])
+    sd = pd.Timestamp(split_date)
+    near = ((dates >= sd - pd.Timedelta(days=window))
+            & (dates <= sd + pd.Timedelta(days=window)))
+    if not near.any():
+        return split_date
+
+    close = pd.to_numeric(df["close"], errors="coerce")
+    prev = close.shift(1)
+    usable = (near & close.notna() & (close > 0)
+              & prev.notna() & (prev > 0))
+    if not usable.any():
+        return split_date
+
+    step = (close / prev).where(usable)
+    residual = step / float(factor)
+    eligible = residual.between(1.0 / RECONCILE_BAND, RECONCILE_BAND)
+    if not eligible.any():
+        return split_date
+
+    # The closest to the recorded ratio, measured in log space so that a
+    # factor and its inverse are equally far from a perfect match.
+    best = np.log(residual.where(eligible)).abs().idxmin()
+    return pd.Timestamp(dates.loc[best]).date()
+
+
 def reconcile_splits(df: pd.DataFrame, splits) -> tuple:
     """Decide, per split, whether the record explains what the prices did.
 
@@ -272,11 +334,16 @@ def reconcile_splits(df: pd.DataFrame, splits) -> tuple:
         residual = observed / factor
 
         if 1.0 / RECONCILE_BAND <= residual <= RECONCILE_BAND:
-            adjustable.append((split_date, ratio, residual))
+            # The recorded date decided WHETHER; the observed step decides
+            # WHERE. See _step_date: adjusting on a date two days before the
+            # price moved leaves a step in the restated series, and the
+            # windows are then withheld over an artefact of our own making.
+            effective = _step_date(df, split_date, factor)
+            adjustable.append((effective, ratio, residual))
             # Carried into the next split's evidence. Without this the loop
             # is sequential in name only and a duplicate record is measured
             # against a step the previous record has already explained.
-            accepted.append((split_date, ratio))
+            accepted.append((effective, ratio))
         elif 1.0 / RECONCILE_BAND <= observed <= RECONCILE_BAND:
             # No step -- but that only means the split was already applied
             # if the series was TRADING. A price that has not moved at all

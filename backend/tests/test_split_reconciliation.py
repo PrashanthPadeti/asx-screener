@@ -413,6 +413,133 @@ def test_reconciliation_does_not_depend_on_the_caller_s_ordering():
         f"reversed={reversed_[0]}")
 
 
+# ── Where the adjustment lands: the effective date ──────────────────────────
+
+def test_the_adjustment_lands_on_the_step_not_the_recorded_date():
+    """AMC again, one layer down.
+
+    v11.2.91 stopped the double adjustment, and AMC was still refused: the
+    surviving record is dated 2026-01-12 while the price stepped on 01-14,
+    so restating at 01-12 left the bars between in pre-event terms and a 5x
+    step survived in the series we compute from. raw_price_discontinuities
+    read that -- correctly -- as a corporate action nothing explains.
+    """
+    df = _trading_series(12.24, 64.86, split_day=300)
+    recorded = _split_on(df, 298)          # two days before the step
+    adjustable, unreconciled, _skipped = reconcile_splits(df, [(recorded, 0.2)])
+
+    assert len(adjustable) == 1 and not unreconciled
+    effective = adjustable[0][0]
+    assert effective == _split_on(df, 300), (
+        f"the adjustment is dated {effective}, the recorded date, rather "
+        f"than {_split_on(df, 300)} where the price actually stepped. Rows "
+        f"between the two stay in pre-event terms and the step survives.")
+
+
+def test_no_step_survives_the_restatement():
+    """The property the date exists to serve, asserted on the output.
+
+    The test above checks a date; this checks that the series we compute
+    from is actually continuous afterwards, which is what the detector
+    looks at.
+    """
+    df = _trading_series(12.24, 64.86, split_day=300)
+    splits = [(_split_on(df, 298), 0.2), (_split_on(df, 300), 0.2)]
+    adjustable, unreconciled, _ = reconcile_splits(df, splits)
+    out = apply_split_adjustment(df, [(d, r) for d, r, _ in adjustable])
+
+    flags = unexplained_discontinuities(out, adjustable, unreconciled)
+    assert not bool(flags.any()), (
+        f"{int(flags.sum())} row(s) still read as an unexplained "
+        f"discontinuity after restatement, so the windows are withheld "
+        f"over an artefact of our own adjustment: "
+        f"{[str(d.date()) for d in out.loc[flags, 'date'][:5]]}")
+
+
+def test_a_date_with_no_reconciling_step_nearby_is_left_alone():
+    """Snapping must not invent a date from noise.
+
+    Only a nearby step that itself reconciles with the ratio is eligible.
+    Where none does, the recorded date stands and the existing verdicts are
+    unchanged -- otherwise the largest wobble in the window would be read as
+    the corporate action.
+    """
+    df = _trading_series(10.0, 10.0, split_day=300)   # no step at all
+    recorded = _split_on(df, 300)
+    adjustable, unreconciled, skipped = reconcile_splits(df, [(recorded, 0.2)])
+    for bucket in (adjustable, skipped, unreconciled):
+        for d, _r, _x in bucket:
+            assert d == recorded, (
+                f"a split was re-dated to {d} although no nearby step "
+                f"reconciles with its ratio; the recorded date must stand")
+
+
+def _stepped(levels, n: int = 600) -> pd.DataFrame:
+    """A series that holds each level until the next listed day.
+
+    `levels` is [(day, close), ...]. Flat between the days on purpose: the
+    only moves are the ones under test, so a snap cannot be credited to
+    noise that happens to sit nearby.
+    """
+    dates = [START + timedelta(days=i) for i in range(n)]
+    close = np.empty(n, dtype=float)
+    cur = levels[0][1]
+    nxt = 0
+    for i in range(n):
+        while nxt < len(levels) and levels[nxt][0] == i:
+            cur = levels[nxt][1]
+            nxt += 1
+        close[i] = cur
+    return pd.DataFrame({
+        "date": pd.to_datetime(dates),
+        "open": close, "high": close, "low": close, "close": close,
+        "adj_close": close, "volume": np.full(n, 1000.0),
+    })
+
+
+def test_a_move_spread_over_several_days_does_not_move_the_date():
+    """Eligibility, asserted where it can actually fail.
+
+    The split reconciles on the boundary -- 12 to 60 is x5 across the window
+    -- but no SINGLE day steps by anything close to 5: the move arrives as
+    2x, 2x, 1.25x. Nothing reconciles, so the recorded date must stand.
+
+    Without the eligibility band `_step_date` would pick whichever day came
+    nearest and re-date the event to it, which is deriving the date of a
+    corporate action from ordinary trading.
+    """
+    df = _stepped([(0, 12.0), (298, 24.0), (299, 48.0), (300, 60.0)])
+    recorded = _split_on(df, 299)
+    adjustable, unreconciled, _ = reconcile_splits(df, [(recorded, 0.2)])
+    assert len(adjustable) == 1 and not unreconciled, (
+        f"fixture no longer reaches the adjust branch, so it cannot test "
+        f"snapping: adjustable={adjustable} unreconciled={unreconciled}")
+    assert adjustable[0][0] == recorded, (
+        f"the event was re-dated to {adjustable[0][0]} although no single "
+        f"day's move reconciles with the ratio; the recorded date must stand")
+
+
+def test_the_closest_reconciling_step_wins_not_the_furthest():
+    """Selection, asserted where it can actually fail.
+
+    Two days in the window both reconcile within RECONCILE_BAND -- x2.55 and
+    x2.51 against an expected x5, residuals 0.51 and 0.50. The adjustment
+    must land on the better match. Picking the worse one is still 'a
+    reconciling step', so only a test with two candidates can tell the two
+    rules apart.
+    """
+    df = _stepped([(0, 10.0), (298, 25.5), (299, 64.0)])
+    recorded = _split_on(df, 299)
+    adjustable, unreconciled, _ = reconcile_splits(df, [(recorded, 0.2)])
+    assert len(adjustable) == 1 and not unreconciled, (
+        f"fixture no longer reaches the adjust branch: {adjustable} "
+        f"{unreconciled}")
+    assert adjustable[0][0] == _split_on(df, 298), (
+        f"the adjustment landed on {adjustable[0][0]}; day 298 (x2.55, "
+        f"residual 0.51) is the closer match to the recorded ratio than "
+        f"day 299 (x2.51, residual 0.50)")
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

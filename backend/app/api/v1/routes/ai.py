@@ -21,7 +21,17 @@ from app.core.plans import get_limits
 from app.schemas.screener import ScreenerRequest, ScreenerFilter
 from app.api.v1.routes.screener import (
     ALLOWED_FIELDS, build_screener_sql, SORTABLE_COLS, scope_for_request,
+    _EXPORT_COLS, _HEADER_LABELS, _fmt_val,
 )
+from fastapi.responses import StreamingResponse
+from datetime import date as date_type
+import csv
+import io
+
+#: Rows the ranking scores before the cap is applied. At module level because
+#: the CSV export must cut at exactly the number the screen cut at, and a
+#: constant living inside one handler cannot be read by the other.
+CANDIDATE_CAP = 200
 from app.core.market_taxonomy import describe_bands
 
 log = logging.getLogger(__name__)
@@ -251,6 +261,25 @@ Every field name must come from the Available fields list above."""
 class NLScreenerRequest(BaseModel):
     query: str
     page:  int = 1
+
+
+class NLExportRequest(BaseModel):
+    """The resolved plan, not the natural-language query.
+
+    Deliberately NOT the query. Re-sending that would call Anthropic again,
+    which costs money on a button press and -- worse -- is not
+    deterministic: a second parse can interpret the same words differently,
+    so the CSV would not be the screen the customer exported. The plan the
+    response already returned is the thing that produced those rows, so it
+    is what reproduces them.
+    """
+    filters:    list[ScreenerFilter] = []
+    preferred:  list[ScreenerFilter] = []
+    ranking:    list[dict]           = []
+    sort_by:    str                  = "market_cap"
+    sort_dir:   str                  = "desc"
+    #: How many ranked rows the screen showed. The export matches it.
+    limit:      int                  = 200
 
 
 def rank_candidates(candidates: list[dict], preferred, ranking) -> list[dict]:
@@ -544,7 +573,10 @@ async def nl_screener(
     # Bounded by ScreenerRequest.page_size (le=200), so a query matching more
     # than this ranks the top CANDIDATE_CAP by the first ranking field rather
     # than the true best. ranked_universe reports what was actually ordered.
-    CANDIDATE_CAP = 200
+    #
+    # CANDIDATE_CAP is module level now: the CSV export has to cut at the
+    # same number this handler cut at, and a constant private to one handler
+    # cannot be read by the other. Two 200s would be two decisions.
     req = ScreenerRequest(
         filters=hard,
         sort_by=sort_by,
@@ -1002,3 +1034,95 @@ async def get_anomalies(
         if f.get("detected_at"):
             f["detected_at"] = f["detected_at"].isoformat()
     return {"asx_code": code, "flags": flags}
+
+
+# ── POST /ai/nl-screener/export ───────────────────────────────────────────────
+
+@router.post("/nl-screener/export")
+async def export_nl_screener(
+    body: NLExportRequest,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """The rows the AI screen showed, as CSV, in the order it showed them.
+
+    THE DEFECT THIS REPLACES
+
+    The button called `/screener/export` with `nlResult.filters` -- the HARD
+    filters alone. An AI query often has none: "give me the list of Monopoly
+    Stocks" resolved entirely to PREFERRED criteria, which rank rather than
+    restrict. So the export posted an empty filter list, `/screener/export`
+    matched the whole universe, and a screen reading "200 results" downloaded
+    2,147 rows.
+
+    It was not a wrong limit. The 200 is a RANKED SLAB: a cap applied after
+    scoring every eligible row against the preferred criteria. No filter
+    query can express that, so no amount of passing better filters would
+    have fixed it -- the export has to come from the thing that did the
+    ranking.
+
+    Hence this endpoint, and hence `rank_candidates` being shared rather
+    than reimplemented: the CSV is the same rows, scored by the same
+    function, cut at the same cap.
+
+    Governed values go through `projected_values`, as /screener/export does,
+    so a withheld metric exports as an empty cell rather than a stored
+    number the screen refused to show.
+    """
+    if user.get("plan", "free") == "free":
+        raise HTTPException(
+            status_code=403,
+            detail="CSV export is available on Pro and Premium plans. "
+                   "Upgrade to download data.",
+        )
+
+    hard = [ScreenerFilter(**f.model_dump()) for f in body.filters]
+    req = ScreenerRequest(
+        filters=hard,
+        sort_by=body.sort_by if body.sort_by in SORTABLE_COLS else "market_cap",
+        sort_dir=body.sort_dir,
+        page=1,
+        page_size=CANDIDATE_CAP,
+    )
+
+    try:
+        scope, snapshot = await scope_for_request(db, req)
+        _count_sql, data_sql, params = build_screener_sql(
+            req, scope, sidecar=snapshot.available)
+        params["_limit"]  = CANDIDATE_CAP
+        params["_offset"] = 0
+        rows = [dict(r) for r in
+                (await db.execute(text(data_sql), params)).mappings().all()]
+        rows = snapshot.project_dicts(rows)
+    except HTTPException:
+        raise
+    except Exception as e:                                     # noqa: BLE001
+        log.error("nl-screener export DB error: %s", e)
+        raise HTTPException(status_code=500,
+                            detail="Database error running the screen.")
+
+    ranking = [(r.get("field"), r.get("direction", "desc"))
+               for r in body.ranking if r.get("field")]
+    ranked = rank_candidates(rows, body.preferred, ranking)
+    # The cap the screen applied, not a cap of its own. Bounded by
+    # CANDIDATE_CAP because that is all the ranking ever scored.
+    ranked = ranked[:max(1, min(body.limit, CANDIDATE_CAP))]
+
+    def generate():
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([_HEADER_LABELS.get(c, c) for c in _EXPORT_COLS])
+        yield buf.getvalue()
+        for row in ranked:
+            buf.truncate(0)
+            buf.seek(0)
+            writer.writerow([_fmt_val(col, row.get(col))
+                             for col in _EXPORT_COLS])
+            yield buf.getvalue()
+
+    filename = f"asx_ai_screen_{date_type.today().isoformat()}.csv"
+    return StreamingResponse(
+        generate(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

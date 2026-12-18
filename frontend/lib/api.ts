@@ -1106,6 +1106,45 @@ export interface NLScreenerResponse {
   data:           ScreenerRow[]
 }
 
+/**
+ * CSV of the rows an AI screen showed, in the order it showed them.
+ *
+ * Sends the RESOLVED PLAN, never the natural-language query: re-sending the
+ * query would call Claude again -- a cost on a button press, and not
+ * deterministic, so the file could disagree with the screen it came from.
+ *
+ * This replaces exportScreener(nlResult.filters), which exported the hard
+ * filters only. An AI query often has none (everything resolves to PREFERRED
+ * criteria, which rank rather than restrict), so that call posted an empty
+ * filter list and downloaded the entire universe -- 2,147 rows under a screen
+ * reading "200 results".
+ */
+export const exportNlScreener = async (
+  result: NLScreenerResponse
+): Promise<void> => {
+  const response = await api.post('/api/v1/ai/nl-screener/export', {
+    filters:   result.filters,
+    preferred: result.preferred ?? [],
+    ranking:   result.ranking ?? [],
+    sort_by:   result.sort_by,
+    sort_dir:  result.sort_dir,
+    // What the screen showed. candidate_cap is null in SQL-ranking mode,
+    // where every eligible row was ordered and `total` is the count shown.
+    limit:     result.candidate_cap ?? result.total,
+  }, { responseType: 'blob' })
+  const blob = new Blob([response.data], { type: 'text/csv' })
+  const url  = URL.createObjectURL(blob)
+  const a    = document.createElement('a')
+  const cd   = (response.headers['content-disposition'] as string) || ''
+  const match = cd.match(/filename="?([^"]+)"?/)
+  a.href = url
+  a.download = match ? match[1] : 'asx_ai_screen.csv'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
 export const nlScreener = async (query: string, page = 1): Promise<NLScreenerResponse> => {
   const { data } = await api.post('/api/v1/ai/nl-screener', { query, page })
   return data

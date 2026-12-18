@@ -3,6 +3,7 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useSearchParams } from 'next/navigation'
 import {
   runScreener, getScreenerFields, getScreenerPresets, exportScreener,
+  exportNlScreener,
   nlScreener, queryScreener, getQueryFields, exportQueryScreener,
   type ScreenerFilter, type ScreenerRow, type ScreenerFieldMeta,
   type ScreenerPreset, type NLScreenerResponse, type QueryFieldRef,
@@ -1385,7 +1386,12 @@ export default function ScreenerPage() {
     if (!nlResult) return
     setNlExporting(true)
     try {
-      await exportScreener(nlResult.filters, { sort_by: nlResult.sort_by })
+      // The resolved plan, not the hard filters. `nlResult.filters` carries
+      // only what RESTRICTED the universe, and an AI query often restricts
+      // nothing -- "Monopoly Stocks" resolved entirely to preferred criteria,
+      // which rank rather than filter. Exporting those filters therefore
+      // exported an empty screen: 2,147 rows under a heading of 200.
+      await exportNlScreener(nlResult)
     } catch (e) {
       console.error('NL export failed', e)
     } finally {

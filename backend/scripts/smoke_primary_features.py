@@ -56,6 +56,14 @@ TIMEOUT = 30
 results = []          # (ok|skip|fail, name, detail)
 
 
+#: How the route reports a failure of the Anthropic call itself, as opposed
+#: to a refusal raised on our side of it. Both are 500, so the detail text is
+#: the only thing separating "the provider is down" from "we are broken".
+#: Pinned against the route by test_ai_query_is_smoked, because a matcher tied
+#: to a message drifts when the message is reworded.
+UPSTREAM_FAILURE_PREFIX = "AI generation failed"
+
+
 def record(status, name, detail=""):
     results.append((status, name, detail))
     mark = {"ok": "  ok  ", "fail": " FAIL ", "skip": " skip "}[status]

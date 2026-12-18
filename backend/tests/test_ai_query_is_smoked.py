@@ -160,17 +160,26 @@ def test_rows_are_projected_before_they_are_ranked():
     place a stock by evidence the customer is never shown. The projection
     has to happen before the scoring loop reads those fields.
     """
+    # Inside the HANDLER, not the file. The ranking was extracted into
+    # `rank_candidates`, which is defined above the handler, so comparing
+    # positions in the whole file said the ranking came first and reported a
+    # correct route as broken. Position in a file is not order of execution.
     src = AI.read_text(encoding="utf-8")
-    i_project = src.find("candidates = snapshot.project_dicts(")
+    fn = next((n for n in ast.walk(ast.parse(src))
+               if isinstance(n, ast.AsyncFunctionDef) and n.name == "nl_screener"),
+              None)
+    assert fn is not None, "nl_screener is gone; this test lost its subject"
+    body = "\n".join(src.splitlines()[fn.lineno - 1:fn.end_lineno])
+
+    i_project = body.find("snapshot.project_dicts(")
     assert i_project != -1, (
         "the candidate slab is never projected, so the Python ranking path "
         "scores on unprojected values")
-    i_rank = src.find("percentiles[field] = ")
-    assert i_rank != -1, "the ranking loop is gone; this test lost its subject"
+    i_rank = body.find("rank_candidates(")
+    assert i_rank != -1, "the ranking call is gone; this test lost its subject"
     assert i_project < i_rank, (
-        f"projection (char {i_project}) happens after the ranking loop "
-        f"(char {i_rank}), so preferences and percentiles are computed on "
-        f"values the response then withholds")
+        "the handler ranks before it projects, so preferences and "
+        "percentiles are computed on values the response then withholds")
 
 
 # ── 3. The smoke check ───────────────────────────────────────────────────────

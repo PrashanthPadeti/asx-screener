@@ -253,6 +253,70 @@ class NLScreenerRequest(BaseModel):
     page:  int = 1
 
 
+def rank_candidates(candidates: list[dict], preferred, ranking) -> list[dict]:
+    """Annotate the candidate slab with a match score, and sort it.
+
+    Extracted from the handler because the CSV export has to reproduce the
+    ORDER the customer was shown. A second implementation of a ranking is a
+    second answer to the same question, and the two drift the first time
+    either is touched.
+
+    Pure -- no database, no request -- which is also what makes it testable
+    without either. Mutates and returns `candidates`, as the inline version
+    did.
+
+    Both components are normalised to 0-1 and blended. Counting preferred
+    criteria as the dominant term was wrong: a mediocre stock meeting 6 of 6
+    preferences beat an outstanding one meeting 5 of 6, which reintroduces
+    the binary behaviour we set out to remove. Ranking carries the larger
+    weight so magnitude of quality outranks box-ticking.
+    """
+    W_PREFERRED, W_RANKING = 0.4, 0.6
+
+    def _meets(row: dict, f: ScreenerFilter) -> bool:
+        v = row.get(f.field)
+        if v is None:
+            return False
+        try:
+            if f.operator == "eq":   return v == f.value
+            if f.operator == "neq":  return v != f.value
+            if f.operator == "in":   return v in (f.value or [])
+            scale = ALLOWED_FIELDS[f.field].get("scale", 1) or 1
+            threshold = float(f.value) * scale
+            v = float(v)
+            if f.operator == "gte":  return v >= threshold
+            if f.operator == "lte":  return v <= threshold
+            if f.operator == "gt":   return v >  threshold
+            if f.operator == "lt":   return v <  threshold
+        except (TypeError, ValueError):
+            return False
+        return False
+
+    percentiles: dict[str, dict[str, float]] = {}
+    for field, direction in ranking:
+        vals = [(r["asx_code"], r.get(field)) for r in candidates]
+        present = sorted(((c, float(v)) for c, v in vals if v is not None),
+                         key=lambda cv: cv[1], reverse=(direction == "desc"))
+        n = len(present)
+        percentiles[field] = {c: 1.0 - (i / (n - 1)) if n > 1 else 1.0
+                              for i, (c, _) in enumerate(present)}
+
+    for row in candidates:
+        met = [f.field for f in preferred if _meets(row, f)]
+        rank_scores = [percentiles[f].get(row["asx_code"], 0.0) for f in percentiles]
+        pref_ratio = (len(met) / len(preferred)) if preferred else 0.0
+        rank_ratio = (sum(rank_scores) / len(rank_scores)) if rank_scores else 0.0
+        row["_preferred_met"]    = len(met)
+        row["_preferred_total"]  = len(preferred)
+        row["_preferred_missed"] = [f.field for f in preferred if f.field not in met]
+        row["_match_score"]      = round(
+            W_PREFERRED * pref_ratio + W_RANKING * rank_ratio, 4
+        )
+
+    candidates.sort(key=lambda r: r["_match_score"], reverse=True)
+    return candidates
+
+
 @router.post("/nl-screener")
 async def nl_screener(
     body: NLScreenerRequest,
@@ -509,53 +573,7 @@ async def nl_screener(
         raise HTTPException(status_code=500, detail="Database error running the screen.")
 
     # ── Score and rank ───────────────────────────────────────────────────────
-    # Both components are normalised to 0-1 and blended. Counting preferred
-    # criteria as the dominant term was wrong: a mediocre stock meeting 6 of 6
-    # preferences beat an outstanding one meeting 5 of 6, which reintroduces the
-    # binary behaviour we set out to remove. Ranking carries the larger weight so
-    # magnitude of quality outranks box-ticking.
-    W_PREFERRED, W_RANKING = 0.4, 0.6
-    def _meets(row: dict, f: ScreenerFilter) -> bool:
-        v = row.get(f.field)
-        if v is None:
-            return False
-        try:
-            if f.operator == "eq":   return v == f.value
-            if f.operator == "neq":  return v != f.value
-            if f.operator == "in":   return v in (f.value or [])
-            scale = ALLOWED_FIELDS[f.field].get("scale", 1) or 1
-            threshold = float(f.value) * scale
-            v = float(v)
-            if f.operator == "gte":  return v >= threshold
-            if f.operator == "lte":  return v <= threshold
-            if f.operator == "gt":   return v >  threshold
-            if f.operator == "lt":   return v <  threshold
-        except (TypeError, ValueError):
-            return False
-        return False
-
-    percentiles: dict[str, dict[str, float]] = {}
-    for field, direction in ranking:
-        vals = [(r["asx_code"], r.get(field)) for r in candidates]
-        present = sorted(((c, float(v)) for c, v in vals if v is not None),
-                         key=lambda cv: cv[1], reverse=(direction == "desc"))
-        n = len(present)
-        percentiles[field] = {c: 1.0 - (i / (n - 1)) if n > 1 else 1.0
-                              for i, (c, _) in enumerate(present)}
-
-    for row in candidates:
-        met = [f.field for f in preferred if _meets(row, f)]
-        rank_scores = [percentiles[f].get(row["asx_code"], 0.0) for f in percentiles]
-        pref_ratio = (len(met) / len(preferred)) if preferred else 0.0
-        rank_ratio = (sum(rank_scores) / len(rank_scores)) if rank_scores else 0.0
-        row["_preferred_met"]    = len(met)
-        row["_preferred_total"]  = len(preferred)
-        row["_preferred_missed"] = [f.field for f in preferred if f.field not in met]
-        row["_match_score"]      = round(
-            W_PREFERRED * pref_ratio + W_RANKING * rank_ratio, 4
-        )
-
-    candidates.sort(key=lambda r: r["_match_score"], reverse=True)
+    candidates = rank_candidates(candidates, preferred, ranking)
 
     start_i   = (page - 1) * page_size
     rows      = candidates[start_i:start_i + page_size]

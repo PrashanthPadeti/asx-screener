@@ -907,6 +907,31 @@ class Snapshot:
             out.append(ScreenerRow(**values, metric_states=states))
         return out
 
+    def project_dicts(self, rows, fields=None) -> list[dict]:
+        """The same projection, in dicts rather than ScreenerRow.
+
+        AI Query scores, sorts and paginates its rows before serialising
+        them, so it needs mapping semantics that a pydantic model does not
+        give. The container is the only difference: the projection is this
+        one, so a governed value leaving AI Query obeys the contract that
+        governed its request, exactly as it does through `project`.
+
+        Without this, the only way for that route to keep dicts was to skip
+        projection — which is what it did, and why it served stored
+        observations the screener withholds.
+        """
+        promised = self.expected(fields or ScreenerRow.model_fields)
+        out = []
+        for row in rows:
+            values, states = project_row(dict(row),
+                                         model_version=self.model_version,
+                                         run_ids=self.run_ids,
+                                         expected=promised)
+            projected = dict(values)
+            projected["metric_states"] = states
+            out.append(projected)
+        return out
+
     def projected_values(self, row, fields) -> dict:
         """The numeric side alone, for CSV, which has nowhere to put a state.
 
@@ -926,6 +951,51 @@ async def resolve_snapshot(db) -> Snapshot:
     """The single resolution a request owns, before any statement."""
     scope, reason = await _validated_scope(db)
     return Snapshot(scope, reason)
+
+
+async def scope_for_request(db, req: ScreenerRequest):
+    """(scope, snapshot) for a ScreenerRequest, resolved as this route does.
+
+    Exists because a second caller got it wrong by omission.
+    `build_screener_sql` takes `scope=None` as a default, and a route that
+    simply does not pass one compiles nothing: `plan_screen` refuses a
+    governed read without a contract, which is correct, and the caller sees
+    an exception rather than a missing argument.
+
+    `app/api/v1/routes/ai.py` never passed a scope, so every AI Query that
+    touched a governed metric raised
+
+        this query reads governed metrics and no validated run scope was
+        resolved; an absent sidecar entry cannot be read as APPLICABLE
+        outside a known contract
+
+    which its `except Exception` reported to the customer as "Database error
+    running the screen." The feature was unusable for most queries, and the
+    deploy smoke that would have caught it is opt-in.
+
+    `for_filtering` rather than the bare scope, deliberately: an ungoverned
+    query must NOT carry a compute_run predicate, or a newly listed company
+    silently vanishes from results it belongs in. See that method.
+
+    Field errors are raised as the HTTP status they mean, so a caller that
+    wraps this in a broad handler still reports "unknown field" as 400 and
+    not as a database fault.
+    """
+    parsed = _typed_from_filters(req)
+    try:
+        parsed = canonicalise(parsed, FIELD_REGISTRY)
+    except WithdrawnField as exc:
+        raise HTTPException(status_code=422, detail={
+            "error": "filter_unavailable",
+            "field": exc.field,
+            "message": str(exc),
+            "reason": exc.reason,
+        })
+    except UnknownField as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    snapshot = await resolve_snapshot(db)
+    return snapshot.for_filtering(parsed), snapshot
 
 
 async def _why_no_validated_run(db) -> str:

@@ -19,7 +19,9 @@ from app.core.config import settings
 from app.core.deps import get_current_user
 from app.core.plans import get_limits
 from app.schemas.screener import ScreenerRequest, ScreenerFilter
-from app.api.v1.routes.screener import ALLOWED_FIELDS, build_screener_sql, SORTABLE_COLS
+from app.api.v1.routes.screener import (
+    ALLOWED_FIELDS, build_screener_sql, SORTABLE_COLS, scope_for_request,
+)
 from app.core.market_taxonomy import describe_bands
 
 log = logging.getLogger(__name__)
@@ -428,11 +430,26 @@ async def nl_screener(
             page=page, page_size=page_size,
         )
         try:
-            count_sql, data_sql, params = build_screener_sql(req)
+            # The scope this query runs under, and the snapshot its governed
+            # values are projected through. Both were missing: without the
+            # scope the compiler refuses a governed read, and without the
+            # projection this route served stored observations the screener
+            # withholds. See scope_for_request.
+            scope, snapshot = await scope_for_request(db, req)
+            count_sql, data_sql, params = build_screener_sql(
+                req, scope, sidecar=snapshot.available)
             total = (await db.execute(text(count_sql), params)).scalar() or 0
             params["_limit"]  = page_size
             params["_offset"] = (page - 1) * page_size
             rows = [dict(r) for r in (await db.execute(text(data_sql), params)).mappings().all()]
+            rows = snapshot.project_dicts(rows)
+        except HTTPException:
+            # A refusal that already carries its meaning -- 503 for "no
+            # validated contract", 400 for an unknown field, 422 for a
+            # withdrawn one. Flattening these into a 500 "Database error" is
+            # what hid this defect: the message named the wrong subsystem and
+            # sent whoever read it to look at the database.
+            raise
         except Exception as e:
             log.error("nl-screener DB error (sql ranking): %s", e)
             raise HTTPException(status_code=500, detail="Database error running the screen.")
@@ -472,11 +489,21 @@ async def nl_screener(
         page_size=CANDIDATE_CAP,
     )
     try:
-        count_sql, data_sql, params = build_screener_sql(req)
+        scope, snapshot = await scope_for_request(db, req)
+        count_sql, data_sql, params = build_screener_sql(
+            req, scope, sidecar=snapshot.available)
         total_candidates = (await db.execute(text(count_sql), params)).scalar() or 0
         params["_limit"]  = CANDIDATE_CAP
         params["_offset"] = 0
         candidates = [dict(r) for r in (await db.execute(text(data_sql), params)).mappings().all()]
+        # Projected BEFORE scoring, not after. A withheld metric must not
+        # decide an ordering it is not allowed to be shown for: ranking on
+        # the stored value and then blanking it in the response would place
+        # a stock by evidence the customer is never given, which is harder
+        # to question than a visible wrong number.
+        candidates = snapshot.project_dicts(candidates)
+    except HTTPException:
+        raise
     except Exception as e:
         log.error("nl-screener DB error: %s", e)
         raise HTTPException(status_code=500, detail="Database error running the screen.")

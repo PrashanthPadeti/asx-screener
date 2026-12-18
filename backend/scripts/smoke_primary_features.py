@@ -148,10 +148,24 @@ def smoke_ai_query(token):
     # instrument must not consume the resources of the system it observes.
     #
     # Skipped loudly either way -- the run names what it did not verify.
-    if not _truthy(_env_value("SMOKE_AI")):
+    # No longer opt-in. The reasoning above still stands for the Anthropic
+    # call itself, and it is honoured below by treating an upstream failure
+    # as a SKIP rather than a failed release -- a rate limit or key problem
+    # must not fail a deploy for a reason unrelated to the code shipped.
+    #
+    # What changed is the cost of NOT running it. On 18 December 2026 AI
+    # Query was found returning "Database error running the screen." for any
+    # query touching a governed metric: the route never resolved a validated
+    # run scope, so the compiler refused every governed read. It had been
+    # failing since at least 13 December, through two releases, and every
+    # deploy reported healthy because this check printed "NOT verified" and
+    # moved on. A check that never runs is indistinguishable from one that
+    # does not exist, and the feature it covers is the one nobody watches.
+    #
+    # SMOKE_AI=0 still turns it off explicitly, for a host that wants that.
+    if _env_value("SMOKE_AI") is not None and not _truthy(_env_value("SMOKE_AI")):
         return record("skip", "AI Query",
-                      "SMOKE_AI not set — this check calls the Anthropic API "
-                      "and costs money per run. NOT verified by this run.")
+                      "SMOKE_AI explicitly disabled. NOT verified by this run.")
     if not token:
         return record("skip", "AI Query",
                       "no token could be minted or supplied. "
@@ -161,6 +175,23 @@ def smoke_ai_query(token):
                                 "above 4 percent"}, token=token)
     if code in (401, 403):
         return record("fail", "AI Query", _rejected(code))
+
+    # An upstream failure is not this release's failure. The route reports a
+    # provider problem as 500 "AI generation failed: ...", distinct from
+    # every refusal raised on our side of the call -- including "Database
+    # error running the screen.", which IS ours and must fail the deploy.
+    #
+    # Matched on the detail rather than the status because both are 500. If
+    # that message is ever reworded this check silently starts failing
+    # releases for Anthropic's outages, so it is asserted in
+    # test_ai_query_is_smoked.
+    detail = ""
+    if isinstance(body, dict):
+        detail = str(body.get("detail") or "")
+    if code == 500 and detail.startswith(UPSTREAM_FAILURE_PREFIX):
+        return record("skip", "AI Query",
+                      f"upstream provider failure, not this build: "
+                      f"{detail[:120]}")
     if code != 200:
         return record("fail", "AI Query", f"HTTP {code}: {str(body)[:200]}")
     rows = (body or {}).get("data")

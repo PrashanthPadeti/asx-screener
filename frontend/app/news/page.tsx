@@ -43,19 +43,19 @@ type TabId = typeof TABS[number]['id']
 
 // Type badge colors
 const TYPE_COLORS: Record<string, string> = {
-  'Dividend':                    'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-  'Trading Halt':                'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
-  'Quarterly Activities Report': 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-  'Annual Report':               'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400',
-  'Half Yearly Report':          'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400',
-  'Placement':                   'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-  'Earnings':                    'bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400',
-  'Merger':                      'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-400',
-  'Acquisition':                 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-400',
-  'Director':                    'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400',
-  'Capital Raising':             'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-  'Rights Issue':                'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-  'AGM':                         'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-400',
+  'Dividend':                    'bg-green-100 text-green-700',
+  'Trading Halt':                'bg-red-100 text-red-700',
+  'Quarterly Activities Report': 'bg-blue-100 text-blue-700',
+  'Annual Report':               'bg-purple-100 text-purple-700',
+  'Half Yearly Report':          'bg-indigo-100 text-indigo-700',
+  'Placement':                   'bg-orange-100 text-orange-700',
+  'Earnings':                    'bg-teal-100 text-teal-700',
+  'Merger':                      'bg-pink-100 text-pink-700',
+  'Acquisition':                 'bg-pink-100 text-pink-700',
+  'Director':                    'bg-violet-100 text-violet-700',
+  'Capital Raising':             'bg-orange-100 text-orange-700',
+  'Rights Issue':                'bg-orange-100 text-orange-700',
+  'AGM':                         'bg-cyan-100 text-cyan-700',
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

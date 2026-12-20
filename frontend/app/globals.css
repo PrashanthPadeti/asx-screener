@@ -1,6 +1,23 @@
 @import "tailwindcss";
 
+/* This application is light-only. Every surface in it is painted with an
+   explicit light Tailwind class (bg-white, text-gray-900 and friends), nothing
+   consumes bg-background or text-foreground, and no component carries a `dark:`
+   variant, so there is no dark design for a dark palette to switch to.
+
+   `color-scheme: light` states that intent to the browser as well as to us: it
+   keeps user-agent-painted chrome — scrollbars, autofill, date pickers, the
+   popup list a <select> opens — in the light scheme, so native widgets match
+   the surfaces they sit on for a visitor whose OS is set to dark.
+
+   Do not reintroduce a `prefers-color-scheme: dark` override of these tokens
+   without building the dark palette the components would need. `body` sets
+   `color` from --foreground, and 101 of this app's 102 form controls set no
+   colour of their own, so flipping --foreground alone makes their text
+   near-white on a white control across the whole site. That was finding 31.
+   backend/tests/test_no_unimplemented_dark_theme.py fails if it comes back. */
 :root {
+  color-scheme: light;
   --background: #ffffff;
   --foreground: #171717;
 }
@@ -10,13 +27,6 @@
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
 }
 
 body {
